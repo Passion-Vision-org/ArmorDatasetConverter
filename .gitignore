@@ -2,3 +2,6 @@
 __pycache__/
 output/
 *.pyc
+.vscode/
+docs/
+assets/dot_pastes/simulated_64x64/

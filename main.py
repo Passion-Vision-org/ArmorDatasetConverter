@@ -1,64 +1,107 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把 input/ 里的所有图片处理成 YOLO-Pose 数据集（输出到 output/）。
+"""把输入图片处理成 2027 点阵屏装甲板 YOLO-Pose 数据集。
 
-流程：读取 INPUT_DIR 下所有图片，用 PlateSynth.process() 得到（合成图, 物体列表），
-再由 YoloPoseWriter.add() 写一条数据；全部写完后调用 writer.finish() 生成 dataset.yaml。
-没有命令行参数；要换目录/模型/处理逻辑，直接改下面这些常量或 armor/config.yaml。
+支持两种数据源：
+  1. 默认模式：调用 models/0726.onnx 自动检测旧装甲板四点并完成替换；
+  2. 人工标签模式（--xjtlu-labels-dir）：直接读取 XJTLU_2023_Detection_ALL 的 13 列人工四个角点标签。
+直接运行 `python main.py` 不带参数时，读取 input/ 并输出到 output/。
 """
+import argparse
 import random
 import sys
 from pathlib import Path
 
 import cv2
+import yaml
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from armor import PlateSynth, YoloPoseWriter          # noqa: E402
-from armor.paste_providers import paste_content, set_seed   # noqa: E402
+from armor import (  # noqa: E402
+    DotMatrixPasteProvider,
+    PlateSynth,
+    YoloPoseWriter,
+    load_xjtlu_detections,
+)
 
-INPUT_DIR = ROOT / "input"      # 输入图片文件夹
-DATASET_DIR = ROOT / "output"   # 输出 YOLO-Pose 数据集文件夹
+INPUT_DIR = ROOT / "input"
+DATASET_DIR = ROOT / "output"
+DEFAULT_CONFIG = ROOT / "armor" / "config.yaml"
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".bmp")
-VAL_RATIO = 0.2                 # 验证集比例：val 数量 = round(总数 * VAL_RATIO)
-# 统一随机种子：train/val 划分、贴图候选选择、(2) 的随机分块与拉伸方向、噪声都从它来
+VAL_RATIO = 0.2
 SEED = 0
 
 
+def parse_args():
+    """解析命令行参数；无参数运行保持默认目录与种子。"""
+    parser = argparse.ArgumentParser(description="生成 2027 点阵屏装甲板 YOLO-Pose 数据集")
+    parser.add_argument("--input-dir", type=Path, default=INPUT_DIR, help="输入图片目录")
+    parser.add_argument("--output-dir", type=Path, default=DATASET_DIR, help="输出 YOLO-Pose 数据集目录")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="配置文件路径")
+    parser.add_argument("--seed", type=int, default=SEED, help="随机种子")
+    parser.add_argument("--val-ratio", type=float, default=VAL_RATIO, help="验证集比例")
+    parser.add_argument("--xjtlu-labels-dir", type=Path, default=None,
+                        help="可选：XJTLU 四角点标注目录；传入时跳过 ONNX 检测")
+    parser.add_argument("--limit", type=int, default=None, help="可选：只处理排序后的前 N 张图片")
+    return parser.parse_args()
+
+
 def main():
-    images = sorted(p for p in INPUT_DIR.iterdir() if p.suffix.lower() in IMAGE_EXTS) if INPUT_DIR.is_dir() else []
+    args = parse_args()
+    if not (0.0 <= args.val_ratio < 1.0):
+        raise ValueError(f"val_ratio 必须在 [0, 1) 范围内，实际为 {args.val_ratio!r}")
+
+    images = (
+        sorted(p for p in args.input_dir.iterdir()
+               if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
+        if args.input_dir.is_dir()
+        else []
+    )
+    if args.limit is not None:
+        images = images[: max(0, int(args.limit))]
     if not images:
-        print("输入文件夹里没有图片：%s" % INPUT_DIR)
-        return
+        raise FileNotFoundError(f"输入文件夹里没有图片：{args.input_dir}")
 
-    # 按比例算验证集数量，训练集数量 = 总数 - 验证集数量；再随机从全部图片里抽训练集
     total = len(images)
-    val_count = min(total, int(round(total * VAL_RATIO)))
+    val_count = min(total, int(round(total * args.val_ratio)))
     train_count = total - val_count
-    train_indices = set(random.Random(SEED).sample(range(total), train_count))
-    print("输入 %s（%d 张图），数据集输出到 %s" % (INPUT_DIR, total, DATASET_DIR))
-    print("train %d 张 / val %d 张（VAL_RATIO=%.2f，SEED=%d）"
-          % (train_count, val_count, VAL_RATIO, SEED))
+    train_indices = set(random.Random(args.seed).sample(range(total), train_count))
 
-    # 种子统一在这里设置：paste 候选选择、PlateSynth 内部随机（噪声/分块/方向）
-    set_seed(SEED)
-    synth = PlateSynth(paste_content, seed=SEED)
-    writer = YoloPoseWriter(DATASET_DIR)
+    print(f"输入 {args.input_dir}（{total} 张图），数据集输出到 {args.output_dir}")
+    print(f"train {train_count} 张 / val {val_count} 张（VAL_RATIO={args.val_ratio:.2f}，SEED={args.seed}）")
+
+    config = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
+    provider = DotMatrixPasteProvider(config=config, seed=args.seed, root_dir=ROOT)
+    use_xjtlu = args.xjtlu_labels_dir is not None
+    synth = PlateSynth(provider, config=config, seed=args.seed, load_detector=not use_xjtlu)
+    writer = YoloPoseWriter(
+        args.output_dir,
+        vehicle_names=provider.vehicle_names,
+        color_names=provider.color_names,
+        flip_idx=provider.flip_idx,
+    )
 
     for index, path in enumerate(images):
-        image = cv2.imread(str(path))
+        image = cv2.imread(str(path), cv2.IMREAD_COLOR)
         if image is None:
-            print("跳过（读不到）：%s" % path.name)
-            continue
-        result, objects = synth.process(image)   # 传入 cv 图像，返回（处理后图像, 物体列表）
+            raise IOError(f"无法读取输入图像：{path}")
+
+        detections = None
+        if use_xjtlu:
+            label_path = Path(args.xjtlu_labels_dir) / f"{path.stem}.txt"
+            detections = load_xjtlu_detections(label_path, image.shape)
+
+        result, objects = synth.process(image, detections=detections)
         split = "train" if index in train_indices else "val"
         writer.add(result, objects, split)
-        print("%s -> %s，%d 个物体" % (path.name, split, len(objects)))
+        print(f"{path.name} -> {split}，{len(objects)} 个物体")
 
     yaml_path = writer.finish()
-    print("完成：%s（train %d 张 / val %d 张，dataset.yaml: %s）"
-          % (DATASET_DIR, writer.counts["train"], writer.counts["val"], yaml_path))
+    print(
+        f"完成：{args.output_dir}（train {writer.counts['train']} 张 / "
+        f"val {writer.counts['val']} 张，dataset.yaml: {yaml_path}）"
+    )
 
 
 if __name__ == "__main__":

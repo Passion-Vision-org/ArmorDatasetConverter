@@ -1,26 +1,26 @@
-# 装甲板合成几何配置
-# 尺寸单位：米；width 是长边，height 是短边。
-# 大小装甲板分类与真实尺寸取自 UnifiedAutoAimPipeline：
+# 装甲板合成几何与 2027 点阵屏配置
+# 尺寸单位：米；width 为水平长边，height 为竖直短边。
+# 原底图大小装甲板分类与真实尺寸取自 UnifiedAutoAimPipeline：
 #   ArmorModel.h  BIG_ARMOR_W=0.225 / SMALL_ARMOR_W=0.133 / LIGHT_BAR_H=0.050
 #   ArmorPipeline.cpp  label==1 或 label==8 -> 大装甲板，其余 -> 小装甲板
 #
-# 每个装甲板生成三个同心矩形：
+# 每个装甲板构造三个同心矩形：
 #   sample (1) 采样区：在亮度不高于平均亮度的像素中取最暗的 dark_ratio，统计通道均值/方差
-#   fill   (2) 填充区：把 (2) 边界外的像素按随机方向拉伸进来 + 同方差噪声
-#   paste  (3) 贴图区：尺寸/类型/关键点由 paste_content() 从下面的 paste_candidates 里随机选
+#   fill   (2) 填充区：把 (2) 边界外的像素按随机方向拉伸进来 + 同方差噪声，完整抹除旧灯条
+#   paste  (3) 贴图区：由 DotMatrixPasteProvider 从下面配置中随机采样类别、颜色、尺寸、外观与点阵参数
 
 plate_types:
   large:
     labels: [1, 8]
-    size:   {width: 0.225, height: 0.050}   # 原矩形
-    sample: {width: 0.1125, height: 0.100}  # (1)
-    fill:   {width: 0.2925, height: 0.127}    # (2)
+    size:   {width: 0.225, height: 0.050}   # 原底图大装甲板四点矩形
+    sample: {width: 0.1125, height: 0.100}  # (1) 采样区
+    fill:   {width: 0.2925, height: 0.127}  # (2) 填充抹除区
 
   small:
     labels: [0, 2, 3, 4, 5, 6, 7]
-    size:   {width: 0.133, height: 0.050}   # 原矩形
-    sample: {width: 0.0665, height: 0.100}  # (1)
-    fill:   {width: 0.1729, height: 0.125}  # (2)
+    size:   {width: 0.133, height: 0.050}   # 原底图小装甲板四点矩形
+    sample: {width: 0.0665, height: 0.100}  # (1) 采样区
+    fill:   {width: 0.1729, height: 0.125}  # (2) 填充抹除区
 
 sampling:
   dark_ratio: 0.70          # 在亮度不高于区域平均亮度的像素中，按亮度升序取最暗的 70%
@@ -29,35 +29,100 @@ fill:
   noise_gain: 1.0           # 噪声标准差 = sqrt(采样方差) * noise_gain
   clip: [0, 255]            # 填充值截断，避免溢出
 
-# ── 矩形 (3) 的候选目标 ─────────────────────────────────────────────────────
-# paste_content() 每次从下面随机挑一个，返回它的尺寸 / 类型 / 关键点 / 亮度增益 / 模糊参数。
-#   width, height : 矩形 (3) 的真实尺寸（米，width 为长边）
-#   type          : 写进 YOLO 标签的类别 id（int）
-#   image         : 该候选的占位图文件路径（相对项目根目录），直接加载，不在程序里生成
-#   keypoints     : 内容图内的归一化关键点，左上 (0,0)、右下 (1,1)
-#   gain          : 贴图区亮度增益，贴图内容先乘该值
-#   blur_sigma    : 贴图区高斯模糊标准差（主图像像素），0 表示不模糊
-# 注意：所有候选的关键点个数必须一致（YOLO-Pose 的 kpt_shape 是统一的），
-#       否则 YoloPoseWriter.finish() 会报错。
+# ── YOLO-Pose 数据集元信息（颜色与车辆类别分离，兼容 armor-ulm DualYOLODataset） ──
+# 输出标签行共 18 列：color_id vehicle_id cx cy w h x0 y0 2 x1 y1 2 x2 y2 2 x3 y3 2
+# 关键点统一顺序：[TL, BL, BR, TR]（逆时针，与 homography.py 和 XJTLU 标签一致）
+dataset:
+  vehicle_names: ["sentry", "1", "3", "4", "outpost", "base"]
+  color_names: [red, blue]  # 0=red, 1=blue（与 armor/detector.py 及 armor-ulm 一致）
+  flip_idx: [3, 2, 1, 0]
+
+# ── 2027 点阵屏物理渲染与多假设采样配置 ─────────────────────────────────────
+dot_matrix:
+  match_color: true         # 按原检测装甲板阵营颜色匹配贴图颜色
+  canvas_wh: [444, 394]     # 统一小装甲板数字/图案标准化画幅 [宽, 高]
+  size_jitter: [0.92, 1.08] # 贴图宽度与高度各自独立随机倍率；设为 [1.0, 1.0] 即固定尺寸
+  cell_px: 18               # 点阵纹理中单个 LED cell 的边长（像素）
+  cell_sigma: 0.20          # 单个 LED cell 发光高斯扩散标准差（cell 边长倍数）
+  grid_sizes:               # 点阵屏物理点阵分辨率候选 [rows, cols]
+    - [36, 40]
+    - [48, 54]
+    - [60, 68]
+  layouts:                  # 子像素布局采样权重
+    stripe: 0.70
+    circle: 0.30
+  appearances:              # 多假设屏幕外观采样权重
+    team_digit: 0.40
+    white_digit_border: 0.30
+    team_digit_border: 0.30
+    team_digit_dots: 0.0
+    white_digit_dots: 0.0
+  border:
+    thickness_frac: 0.032
+    inset_frac: 0.035
+  dots:
+    radius_frac: 0.055
+  colors:                   # LED 通道色值（BGR）
+    red: [0, 8, 255]
+    blue: [255, 50, 0]
+    white: [255, 255, 255]
+  gain_ranges:              # 发光层增益范围
+    stripe_color: [2.9, 3.8]
+    stripe_white: [2.1, 2.8]
+    circle: [2.0, 2.7]
+  glow_sigma_range: [0.65, 1.15]      # 主图像坐标系光晕标准差（像素）
+  substrate_scale_range: [0.45, 0.70] # 暗黑屏幕基板相对采样均值的缩放比例
+  flicker:                  # 卷帘快门拍摄点阵屏的周期性暗条纹模拟
+    prob: 0.25
+    freq_range: [3.0, 6.0]
+    min_scale: 0.14
+  adaptive_armor:           # 2027 自适应装甲局部亮度差异模拟
+    prob: 0.15
+    radius_range: [0.16, 0.28]
+    dim_scale_range: [0.35, 0.65]
+
+# ── 矩形 (3) 的 6 个车辆类别候选（2027 统一为小装甲板，颜色独立采样） ─────────
+# keypoints：四个假想定位圆点中心，归一化坐标，统一逆时针顺序 [TL, BL, BR, TR]
 paste_candidates:
-  - width: 0.140
-    height: 0.125
+  - name: "sentry"
     type: 0
-    image: assets/placeholder_t0_dot.png   # 红
-    keypoints: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5]]
-    gain: 6.0
-    blur_sigma: 0.3
-  - width: 0.140
+    width: 0.141
     height: 0.125
+    template: assets/old_pastes/sentry.png
+    adapt_to_small: false
+    keypoints: [[0.158, 0.086], [0.158, 0.906], [0.844, 0.906], [0.844, 0.086]]
+  - name: "1"
     type: 1
-    image: assets/placeholder_t1_dot.png   # 蓝
-    keypoints: [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.5, 0.5]]
-    gain: 6.0
-    blur_sigma: 0.3
-  - width: 0.225
-    height: 0.127
+    width: 0.141
+    height: 0.125
+    template: assets/old_pastes/1.png
+    adapt_to_small: true
+    keypoints: [[0.158, 0.086], [0.158, 0.906], [0.844, 0.906], [0.844, 0.086]]
+  - name: "3"
     type: 2
-    image: assets/placeholder_t2_dot.png   # 绿
-    keypoints: [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.5, 0.5]]
-    gain: 6.0
-    blur_sigma: 0.3
+    width: 0.141
+    height: 0.125
+    template: assets/old_pastes/3.png
+    adapt_to_small: false
+    keypoints: [[0.158, 0.086], [0.158, 0.906], [0.844, 0.906], [0.844, 0.086]]
+  - name: "4"
+    type: 3
+    width: 0.141
+    height: 0.125
+    template: assets/old_pastes/4.png
+    adapt_to_small: false
+    keypoints: [[0.158, 0.086], [0.158, 0.906], [0.844, 0.906], [0.844, 0.086]]
+  - name: "outpost"
+    type: 4
+    width: 0.141
+    height: 0.125
+    template: assets/old_pastes/outpost.png
+    adapt_to_small: false
+    keypoints: [[0.158, 0.086], [0.158, 0.906], [0.844, 0.906], [0.844, 0.086]]
+  - name: "base"
+    type: 5
+    width: 0.141
+    height: 0.125
+    template: assets/old_pastes/base.png
+    adapt_to_small: false
+    keypoints: [[0.158, 0.086], [0.158, 0.906], [0.844, 0.906], [0.844, 0.086]]
