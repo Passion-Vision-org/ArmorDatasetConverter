@@ -62,6 +62,18 @@ ArmorDatasetConverter/
 | `--xjtlu-labels-dir` | `None` | 可选 13 列人工四个角点标签目录；传入后跳过加载 `0726.onnx` |
 | `--limit` | `None` | 可选只处理排序后的前 `N` 张底图 |
 
+### 底图数据集下载
+
+大规模实测底图可在 Ultralytics Platform 下载公开数据集 [XJTLU 2023 Detection ALL 2（by Li Jinghong）](https://platform.ultralytics.com/li-jinghong/datasets/xjtlu-2023-detection-all-2)：
+
+- **数据集规模**：共 `18,999` 张赛场图像（其中 `18,162` 张带标注，训练集 `15,200` 张、验证集 `3,799` 张，共 `14` 个类别、`30,555` 个目标边界框），压缩包体积约 `1.2 GB`。
+- **下载方式**：打开上述页面后，登录免费 Ultralytics 账号并点击 `Download dataset` 下载到本地并解压。
+- **使用方式**：该托管页面发布的是 `Detect` 边界框检测标注，解压后把图片目录（例如 `images/train` 与 `images/val`）传给 `main.py --input-dir`，使用默认的 `0726.onnx` 自动检测模式即可生成四个角点并完成点阵屏合成：
+
+```bash
+python main.py --input-dir /path/to/xjtlu-2023-detection-all-2/images/train --output-dir output/xjtlu_train
+```
+
 ### 两种底图角点来源
 
 1. **自动检测模式（默认）**：不传 `--xjtlu-labels-dir` 时，调用 [models/0726.onnx](models/0726.onnx) 自动检测旧装甲板的四个角点与阵营颜色。
